@@ -1,29 +1,82 @@
-#Send a numbered HTTP POST message to the receiver every two seconds
+# TCP client that sends and receives messages
 
 import os
+import socket
+import threading
 import time
-import urllib.request
 
-# Destination address, can be changed to route traffic through a proxy
-TARGET_URL = os.environ.get("TARGET_URL", "http://localhost:8080")
+TARGET_HOST = os.environ.get("TARGET_HOST", "proxy")
+TARGET_PORT = int(os.environ.get("TARGET_PORT", "8080"))
+
+
+def send_messages(connection, stop):
+    number = 1
+
+    try:
+        while not stop.is_set():
+            message = f"salut from sender {number}\n"
+
+            connection.sendall(message.encode())
+            print(f"Sent: {message.strip()}", flush=True)
+
+            number += 1
+            stop.wait(2)
+
+    except OSError:
+        stop.set()
+
+        try:
+            connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
 
 def main():
-    print(f"Sending to {TARGET_URL}", flush=True)
-    number = 1
-
+    # Keep trying until the proxy is available
     while True:
-        message = f"salut {number}".encode()
         try:
-            # Passing data makes this a POST request.
-            with urllib.request.urlopen(TARGET_URL, data=message, timeout=5) as response:
-                reply = response.read().decode().strip()
-                print(f"Response {response.status}: {reply}", flush=True)
-            number += 1
-        # The receiver may not be ready yet, so keep trying.
-        except OSError as error:
-            print(f"Could not send: {error}", flush=True)
-        time.sleep(2)
+            connection = socket.create_connection(
+                (TARGET_HOST, TARGET_PORT), timeout=5
+            )
+            connection.settimeout(None)
+            break
+        except OSError:
+            print("Waiting for proxy...", flush=True)
+            time.sleep(2)
+
+    print("Connected to proxy", flush=True)
+
+    stop = threading.Event()
+
+    # Start sending messages in a separate thread
+    sender_thread = threading.Thread(
+        target=send_messages,
+        args=(connection, stop),
+        daemon=True
+    )
+
+    sender_thread.start()
+
+    try:
+        # Receive messages while the other thread sends
+        with connection.makefile("rb") as stream:
+            for data in stream:
+                message = data.decode(errors="replace").strip()
+                print(f"Received: {message}", flush=True)
+
+    except OSError as error:
+        print(f"Connection error: {error}", flush=True)
+
+    finally:
+        stop.set()
+
+        try:
+            connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+        sender_thread.join()
+        connection.close()
 
 
 if __name__ == "__main__":
