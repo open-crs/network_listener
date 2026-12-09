@@ -12,6 +12,19 @@ services:
     networks:
       - app-net
 
+   # Intercepts, logs and forwards HTTP messages.
+  proxy:
+    build: ./proxy
+    init: true
+    environment:
+      TARGET_URL: http://receiver:8080
+    depends_on:
+      - receiver
+    volumes:
+      - ./logs:/app/logs
+    networks:
+      - app-net
+
   # Sends a numbered message to the receiver every two seconds.
   sender:
     # Build the image from sender/Dockerfile.
@@ -20,10 +33,10 @@ services:
     environment:
       # Where to send messages. "receiver" resolves to the receiver container.
       # Change this address to route traffic through a listener or proxy.
-      TARGET_URL: http://receiver:8080
+      TARGET_URL: http://proxy:8080
     # Start the receiver first (this does not wait until it is ready).
     depends_on:
-      - receiver
+      - proxy
     networks:
       - app-net
 
