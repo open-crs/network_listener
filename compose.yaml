@@ -1,23 +1,24 @@
-# Basic network: a sender container talks to a receiver container over HTTP.
+# Bidirectional TCP communication through a proxy
 # Start everything with: docker compose up --build
 
 services:
-  # Waits for HTTP messages on port 8080 and prints them.
+  # Sends and receives messages over TCP
   receiver:
-    # Build the image from receiver/Dockerfile.
+    # Build the image from receiver/Dockerfile
     build: ./receiver
-    # Forward stop signals so the container shuts down quickly.
+    # Forward stop signals
     init: true
-    # Join the shared network so the sender can reach it.
+    # Join the shared network
     networks:
       - app-net
 
-   # Intercepts, logs and forwards HTTP messages.
+  # Intercepts, logs and forwards messages in both directions
   proxy:
     build: ./proxy
     init: true
     environment:
-      TARGET_URL: http://receiver:8080
+      TARGET_HOST: receiver
+      TARGET_PORT: "8080"
     depends_on:
       - receiver
     volumes:
@@ -25,21 +26,20 @@ services:
     networks:
       - app-net
 
-  # Sends a numbered message to the receiver every two seconds.
+  # Sends and receives messages through the proxy
   sender:
-    # Build the image from sender/Dockerfile.
+    # Build the image from sender/Dockerfile
     build: ./sender
     init: true
     environment:
-      # Where to send messages. "receiver" resolves to the receiver container.
-      # Change this address to route traffic through a listener or proxy.
-      TARGET_URL: http://proxy:8080
-    # Start the receiver first (this does not wait until it is ready).
+      TARGET_HOST: proxy
+      TARGET_PORT: "8080"
+    # Start the proxy first
     depends_on:
       - proxy
     networks:
       - app-net
 
 networks:
-  # Private network shared by both services; no ports are published to the host.
+  # Private network shared by all three services
   app-net:

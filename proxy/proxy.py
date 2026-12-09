@@ -1,82 +1,132 @@
-# HTTP proxy that logs messages and forwards them to the receiver.
+# TCP proxy that intercepts messages in both directions
 
 import os
-import urllib.request
-import urllib.error
+import socket
+import threading
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("PORT", "8080"))
-TARGET_URL = os.environ.get("TARGET_URL", "http://receiver:8080")
+
+TARGET_HOST = os.environ.get("TARGET_HOST", "receiver")
+TARGET_PORT = int(os.environ.get("TARGET_PORT", "8080"))
+
 LOG_DIR = "/app/logs"
 
-# Create a separate log file for each run.
+# Create a separate log file for each run
 os.makedirs(LOG_DIR, exist_ok=True)
 
 timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
 LOG_FILE = os.path.join(LOG_DIR, f"run_{timestamp}.log")
 
-
-class Handler(BaseHTTPRequestHandler):
-
-    def do_POST(self):
-        # Read the message received from the sender.
-        length = int(self.headers.get("Content-Length", 0))
-        data = self.rfile.read(length) #original message that is transmited to the receiver
-        message = data.decode(errors="replace") #what we save in the log file
-
-        # Print the intercepted message.
-        print(f"Intercepted: {message}", flush=True)
-
-        # Save the message to the log file.
-        with open(LOG_FILE, "a", encoding="utf-8") as file:
-            file.write(message + "\n")
-
-        # Forward the message to the receiver.
-        try:
-            with urllib.request.urlopen(
-                TARGET_URL, data=data, timeout=4
-            ) as response:
-                reply = response.read()
-                status = response.status
-                content_type = response.headers.get(
-                    "Content-Type", "text/plain"
-                )
-        # Receiver responds with an error
-        except urllib.error.HTTPError as error:
-            reply = error.read()
-            status = error.code
-            content_type = error.headers.get(
-                "Content-Type", "text/plain"
-            )
-        # Receiver can't be conctated
-        except OSError as error:
-            print(f"Could not forward: {error}", flush=True)
-            self.send_error(502, "Bad Gateway")
-            return
-
-        # Send the receiver's response back to the sender.
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(reply)))
-        self.end_headers()
-        self.wfile.write(reply)
+log_lock = threading.Lock()
 
 
-if __name__ == "__main__":
-    # Initialize the log file.
+def forward_messages(source, destination, direction):
+    try:
+        with source.makefile("rb") as stream:
+            for data in stream:
+
+                # Decode the intercepted message
+                message = data.decode(errors="replace").rstrip("\n")
+
+                # Add the direction of the message
+                log_message = f"{direction}: {message}"
+
+                # Print and save the intercepted message
+                with log_lock:
+                    print(log_message, flush=True)
+
+                    with open(LOG_FILE, "a", encoding="utf-8") as file:
+                        file.write(log_message + "\n")
+
+                # Forward the original message
+                destination.sendall(data)
+
+    except OSError as error:
+        print(f"Connection error: {error}", flush=True)
+
+    finally:
+        # End the session if one connection closes
+        for connection in (source, destination):
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def handle_session(sender_connection):
+
+    try:
+        receiver_connection = socket.create_connection(
+            (TARGET_HOST, TARGET_PORT), timeout=5
+        )
+        receiver_connection.settimeout(None)
+
+    except OSError as error:
+        print(f"Could not connect to receiver: {error}", flush=True)
+        sender_connection.close()
+        return
+
+    print("Session started", flush=True)
+
+    # Sender -> Receiver
+    thread1 = threading.Thread(
+        target=forward_messages,
+        args=(
+            sender_connection,
+            receiver_connection,
+            "Sender -> Receiver"
+        )
+    )
+
+    # Receiver -> Sender
+    thread2 = threading.Thread(
+        target=forward_messages,
+        args=(
+            receiver_connection,
+            sender_connection,
+            "Receiver -> Sender"
+        )
+    )
+
+    thread1.start()
+    thread2.start()
+
+    thread1.join()
+    thread2.join()
+
+    sender_connection.close()
+    receiver_connection.close()
+
+    print("Session ended", flush=True)
+
+
+def main():
+
+    # Initialize the log file
     with open(LOG_FILE, "a", encoding="utf-8"):
         pass
 
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
 
-    print(f"Proxy listening on port {PORT}", flush=True)
-    print(f"Forwarding to {TARGET_URL}", flush=True)
-    print(f"Logging to {LOG_FILE}", flush=True)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("0.0.0.0", PORT))
+        server.listen()
 
+        print(f"Proxy listening on port {PORT}", flush=True)
+        print(f"Forwarding to {TARGET_HOST}:{TARGET_PORT}", flush=True)
+        print(f"Logging to {LOG_FILE}", flush=True)
+
+        while True:
+            sender_connection, address = server.accept()
+
+            print(f"Sender connected: {address}", flush=True)
+
+            handle_session(sender_connection)
+
+
+if __name__ == "__main__":
     try:
-        server.serve_forever()
+        main()
     except KeyboardInterrupt:
         print("Stopping")
-    finally:
-        server.server_close()
